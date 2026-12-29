@@ -1,0 +1,76 @@
+---
+title: 'Chapitre 11 bis : cointégration avec urca, vars et tsDyn'
+author:  KABLAN EZEKIEL
+date: "2026-12-29"
+output: pdf_document
+---
+
+```{r}
+# Chapitre 11 bis : cointégration avec urca, vars et tsDyn
+# Lancer d'abord le script Python (il crée les CSV).
+# install.packages(c("urca", "vars", "tsDyn"))
+
+library(urca); library(vars); library(tsDyn)
+
+# Affiche le graphique dans RStudio, puis son interprétation en console
+commenter <- function(texte) cat(strwrap(paste("Interprétation :", texte), 80), sep = "\n")
+
+for (nom in c("finance", "assurance")) {
+  f <- paste0("donnees_", nom, ".csv")
+  sep <- if (grepl(";", readLines(f, n = 1))) ";" else ","
+  d <- read.table(f, header = TRUE, sep = sep, dec = ".")
+  stopifnot(identical(names(d), c("x", "y")))
+  cat("\n", nom, "\n")
+  
+  # Graphique 1 : les séries en niveaux
+  matplot(d, type = "l", lty = 1, col = c("navy", "orange"), main = paste(nom, ": niveaux"))
+  legend("topleft", names(d), col = c("navy", "orange"), lty = 1)
+  commenter("des séries qui errent ensemble suggèrent une relation de long terme, à tester.")
+
+    # 1. Ordre d'intégration : non-rejet en niveau et rejet en différence => I(1)
+  for (v in names(d)) {
+    niveau <- ur.df(d[[v]], type = "drift", selectlags = "AIC")
+    diff1 <- ur.df(diff(d[[v]]), type = "drift", selectlags = "AIC")
+    cat(v, ": niveau", niveau@teststat[1], "| différence", diff1@teststat[1],
+        "| seuil 5 %", niveau@cval[1, 2], "\n")
+  }
+  
+    # 2. Engle-Granger : MacKinnon, environ -3.37 à 5 % ici (pas le seuil ADF usuel)
+  lt <- lm(y ~ x, data = d)
+  z <- resid(lt)
+  eg <- ur.df(z, type = "none", selectlags = "AIC")@teststat[1]
+  cat("Long terme :", coef(lt), "| Engle-Granger :", eg, "\n")
+  plot(z, type = "l", main = paste(nom, ": écart à l'équilibre")); abline(h = 0, col = "orange")
+  commenter(if (eg < -3.37) "l'absence de cointégration est rejetée à 5 %."
+            else "non-rejet à 5 % : comparer avec Johansen avant de conclure.")
+
+  # 3. Johansen. K = retards du VAR en niveaux (au moins 2 pour ca.jo)
+  p <- max(1, VARselect(d, lag.max = 6, type = "const")$selection[["AIC(n)"]])
+  K <- max(2, p)
+  for (type in c("trace", "eigen"))
+    print(summary(ca.jo(d, type = type, ecdet = "none", K = K, spec = "transitory")))
+  commenter("lire de r = 0 vers le haut ; s'arrêter au premier non-rejet.")
+
+  # 4. VECM : les termes ECT donnent les forces de rappel
+  v <- VECM(d, lag = K - 1, r = 1, estim = "ML", include = "const")
+  print(summary(v))
+  commenter("un ECT significatif indique quelle variable corrige le déséquilibre.")
+
+  # 5. Toda-Yamamoto : VAR(p + 1), test sur les p premiers retards seulement
+  m <- VAR(d, p = p + 1, type = "const")
+  pv <- c()
+  for (effet in c("y", "x")) {
+    cause <- setdiff(c("x", "y"), effet)
+    eq <- m$varresult[[effet]]
+    idx <- match(paste0(cause, ".l", 1:p), names(coef(eq)))
+    b <- coef(eq)[idx]
+    W <- as.numeric(t(b) %*% solve(vcov(eq)[idx, idx]) %*% b)
+    pv[paste(cause, "->", effet)] <- pchisq(W, p, lower.tail = FALSE)
+  }
+  barplot(pv, ylab = "p-value", main = paste(nom, ": causalité")); abline(h = 0.05, col = "orange")
+  print(pv)
+  commenter("sous la ligne de 5 %, le passé de la cause améliore la prévision de l'effet.")
+}
+
+```
+
